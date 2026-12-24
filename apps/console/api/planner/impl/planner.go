@@ -280,21 +280,54 @@ func (q *Planner) markFailed(ctx context.Context, job *queuedJob, status planner
 
 // persist writes the in-memory queuedJob snapshot to the store.
 func (q *Planner) persist(ctx context.Context, job *queuedJob) {
+	if err := q.save(ctx, job); err != nil {
+		klog.Warningf("[planner] persist job_id=%q: %v", job.req.JobID, err)
+	}
+}
+
+func (q *Planner) save(ctx context.Context, job *queuedJob) error {
 	if q.store == nil {
-		return
+		return nil
 	}
 
+	job.saveMu.Lock()
+	defer job.saveMu.Unlock()
+
 	job.mu.RLock()
-	jobID := job.req.JobID
 	rec := jobToModel(job)
 	if job.batch != nil {
 		mergeBatchIntoModel(rec, job.batch)
 	}
 	job.mu.RUnlock()
 
-	if err := q.store.UpsertJob(ctx, rec); err != nil {
-		klog.Warningf("[planner] persist job_id=%q: %v", jobID, err)
+	return q.store.UpsertJob(ctx, rec)
+}
+
+// prepareRecovered rebuilds what a job waiting for submission needs to continue.
+// The returned status is the one to fail the job with when err is not nil.
+func (q *Planner) prepareRecovered(ctx context.Context, job *queuedJob) (plannerapi.JobStatus, error) {
+	waiting := awaitingSubmission(job.status, job.batchID)
+	cancelling := job.status == plannerapi.JobStatusCancelling && job.batchID == ""
+	if (waiting || cancelling) && !job.submittingAt.IsZero() {
+		return plannerapi.JobStatusSubmitFailed, fmt.Errorf(
+			"the Console restarted while job %q was being submitted, so it is not submitted again: check for its batch before you create the job again",
+			job.req.JobID)
 	}
+	if !waiting {
+		return "", nil
+	}
+	if job.restoreErr != nil {
+		return plannerapi.JobStatusResourceFailed, job.restoreErr
+	}
+	spec, err := q.backend.Schedule(ctx, job.req)
+	if err != nil {
+		return plannerapi.JobStatusResourceFailed, fmt.Errorf("rebuild scheduled resource: %w", err)
+	}
+	// Queued jobs get their resource from the planning loop, which skips jobs that already have one.
+	if job.status == plannerapi.JobStatusResourcePreparing {
+		job.scheduledResource = &spec
+	}
+	return "", nil
 }
 
 // Recover replays non-terminal jobs from the store into the Planner's
@@ -325,6 +358,10 @@ func (q *Planner) Recover(ctx context.Context) error {
 
 	for _, job := range recovered {
 		if job.status.IsTerminal() {
+			continue
+		}
+		if failStatus, err := q.prepareRecovered(ctx, job); err != nil {
+			q.markFailed(ctx, job, failStatus, err)
 			continue
 		}
 
