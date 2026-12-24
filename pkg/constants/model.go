@@ -42,6 +42,12 @@ const (
 	// Example: "model.aibrix.ai/port": "8080"
 	ModelLabelPort = "model.aibrix.ai/port"
 
+	// HTTPRouteAnnoCreatedUID holds the UID of the HTTPRoute that the model router
+	// controller created. On a copied or recreated route it does not match the
+	// route's own UID, so such a route is not taken for the controller's.
+	// Example: "httproute.aibrix.ai/created-uid": "0b7e6c1a-6f0e-4c0f-9a51-2f7f3f6f8a10"
+	HTTPRouteAnnoCreatedUID = "httproute.aibrix.ai/created-uid"
+
 	// ModelLabelAdapterEnabled is the label for enabling or disabling adapter dynamic registration
 	// Example: "adapter.model.aibrix.ai/enabled": "true"
 	ModelLabelAdapterEnabled = "adapter.model.aibrix.ai/enabled"
