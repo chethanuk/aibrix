@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1256,5 +1257,153 @@ func TestMySQLURIToDSNKeepsUnrelatedParams(t *testing.T) {
 		if !strings.Contains(dsn, want) {
 			t.Errorf("dsn %q dropped %q", dsn, want)
 		}
+	}
+}
+
+func TestDeletedDeploymentTemplateNameCanBeReused(t *testing.T) {
+	const modelID, name, version = "model-llama-3.3-70b", "reused", "v1.0.0"
+	ctx := context.Background()
+
+	create := func(s *GORMStore, name, version, engine string) (*pb.ModelDeploymentTemplate, error) {
+		return s.CreateModelDeploymentTemplate(ctx, &pb.CreateModelDeploymentTemplateRequest{
+			ModelId: modelID, Name: name, Version: version,
+			Spec: &pb.ModelDeploymentTemplateSpec{Engine: &pb.EngineSpec{Type: engine}},
+		})
+	}
+	mustCreate := func(t *testing.T, s *GORMStore, name, version, engine string) *pb.ModelDeploymentTemplate {
+		t.Helper()
+		tpl, err := create(s, name, version, engine)
+		if err != nil {
+			t.Fatalf("create %s@%s: %v", name, version, err)
+		}
+		return tpl
+	}
+	mustDelete := func(t *testing.T, s *GORMStore, id string) {
+		t.Helper()
+		if err := s.DeleteModelDeploymentTemplate(ctx, modelID, id); err != nil {
+			t.Fatalf("delete %s: %v", id, err)
+		}
+	}
+	rename := func(s *GORMStore, id string) (*pb.ModelDeploymentTemplate, error) {
+		return s.UpdateModelDeploymentTemplate(ctx, &pb.UpdateModelDeploymentTemplateRequest{
+			ModelId: modelID, Id: id, Name: name, Version: version,
+		})
+	}
+
+	tests := []struct {
+		name string
+		// reuse takes name@version again after earlier templates used it.
+		reuse    func(t *testing.T, s *GORMStore) (*pb.ModelDeploymentTemplate, error)
+		wantCode codes.Code
+	}{
+		{
+			name: "create after delete",
+			reuse: func(t *testing.T, s *GORMStore) (*pb.ModelDeploymentTemplate, error) {
+				mustDelete(t, s, mustCreate(t, s, name, version, "vllm").Id)
+				return create(s, name, version, "sglang")
+			},
+		},
+		{
+			name: "create after two deletes",
+			reuse: func(t *testing.T, s *GORMStore) (*pb.ModelDeploymentTemplate, error) {
+				mustDelete(t, s, mustCreate(t, s, name, version, "vllm").Id)
+				mustDelete(t, s, mustCreate(t, s, name, version, "vllm").Id)
+				return create(s, name, version, "sglang")
+			},
+		},
+		{
+			name: "rename to a deleted name",
+			reuse: func(t *testing.T, s *GORMStore) (*pb.ModelDeploymentTemplate, error) {
+				mustDelete(t, s, mustCreate(t, s, name, version, "vllm").Id)
+				return rename(s, mustCreate(t, s, "other", version, "sglang").Id)
+			},
+		},
+		{
+			name: "create while the name is live",
+			reuse: func(t *testing.T, s *GORMStore) (*pb.ModelDeploymentTemplate, error) {
+				mustCreate(t, s, name, version, "vllm")
+				return create(s, name, version, "sglang")
+			},
+			wantCode: codes.AlreadyExists,
+		},
+		{
+			name: "rename to a live name",
+			reuse: func(t *testing.T, s *GORMStore) (*pb.ModelDeploymentTemplate, error) {
+				mustCreate(t, s, name, version, "vllm")
+				return rename(s, mustCreate(t, s, "other", version, "sglang").Id)
+			},
+			wantCode: codes.AlreadyExists,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewMemoryStore(nil)
+			t.Cleanup(func() { _ = s.Close() })
+			if err := s.loadDemoData(); err != nil {
+				t.Fatalf("loadDemoData: %v", err)
+			}
+
+			got, err := tt.reuse(t, s)
+			if status.Code(err) != tt.wantCode {
+				t.Fatalf("reuse %s@%s: got error %v, want code %v", name, version, err, tt.wantCode)
+			}
+			if tt.wantCode != codes.OK {
+				return
+			}
+			resolved, err := s.ResolveModelDeploymentTemplate(ctx, modelID, name, version)
+			if err != nil {
+				t.Fatalf("resolve reused template: %v", err)
+			}
+			if resolved.Id != got.Id || resolved.GetSpec().GetEngine().GetType() != "sglang" {
+				t.Errorf("resolved %s with engine %q, want the new template %s with engine sglang",
+					resolved.Id, resolved.GetSpec().GetEngine().GetType(), got.Id)
+			}
+		})
+	}
+}
+
+func TestReusingTemplateNameKeepsDeletedRow(t *testing.T) {
+	const modelID = "model-llama-3.3-70b"
+	for name, version := range map[string]string{
+		"short version":                 "v1.0.0",
+		"version that fills the column": strings.Repeat("v", 64),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := NewMemoryStore(nil)
+			t.Cleanup(func() { _ = s.Close() })
+			if err := s.loadDemoData(); err != nil {
+				t.Fatalf("loadDemoData: %v", err)
+			}
+			req := &pb.CreateModelDeploymentTemplateRequest{
+				ModelId: modelID, Name: "reused", Version: version,
+				Spec: &pb.ModelDeploymentTemplateSpec{Engine: &pb.EngineSpec{Type: "vllm"}},
+			}
+			old, err := s.CreateModelDeploymentTemplate(ctx, req)
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if err := s.DeleteModelDeploymentTemplate(ctx, modelID, old.Id); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			var before, after models.ModelDeploymentTemplate
+			if err := s.db.First(&before, "id = ?", old.Id).Error; err != nil {
+				t.Fatalf("read deleted row: %v", err)
+			}
+			if _, err := s.CreateModelDeploymentTemplate(ctx, req); err != nil {
+				t.Fatalf("create again: %v", err)
+			}
+			if err := s.db.First(&after, "id = ?", old.Id).Error; err != nil {
+				t.Fatalf("read deleted row after reuse: %v", err)
+			}
+
+			if n := len(after.Version); n > 64 {
+				t.Errorf("deleted row has a %d-character version, the column holds 64", n)
+			}
+			after.Version = before.Version
+			if !reflect.DeepEqual(before, after) {
+				t.Errorf("deleted row changed beyond its version:\nbefore %+v\nafter  %+v", before, after)
+			}
+		})
 	}
 }
