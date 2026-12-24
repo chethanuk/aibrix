@@ -18,6 +18,8 @@ package podset
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -34,6 +36,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientFake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	orchestrationv1alpha1 "github.com/vllm-project/aibrix/api/orchestration/v1alpha1"
 	aibrixconst "github.com/vllm-project/aibrix/pkg/constants"
@@ -653,6 +656,13 @@ func TestReconcileRestoresMissingPodIndex(t *testing.T) {
 			kept:   []string{"test-podset-0", "test-podset-1"},
 		},
 		{
+			name:   "surplus pods are removed when a pod without an index label holds the missing name",
+			policy: orchestrationv1alpha1.ReplaceUnhealthy,
+			pods:   []corev1.Pod{pod(0), withoutIndex("test-podset-1"), pod(2)},
+			want:   []string{"test-podset-0", "test-podset-1"},
+			kept:   []string{"test-podset-0"},
+		},
+		{
 			name:   "running pod being deleted keeps its index until it is gone",
 			policy: orchestrationv1alpha1.ReplaceUnhealthy,
 			pods:   []corev1.Pod{terminating(0, corev1.PodRunning), pod(1)},
@@ -712,8 +722,13 @@ func TestReconcileRestoresMissingPodIndex(t *testing.T) {
 				names = append(names, name)
 			}
 			assert.ElementsMatch(t, tt.want, names)
-			for _, name := range tt.kept {
-				assert.Equal(t, types.UID("original-"+name), settled[name].UID, "pod %s was replaced", name)
+			for _, name := range tt.want {
+				original := types.UID("original-" + name)
+				if slices.Contains(tt.kept, name) {
+					assert.Equal(t, original, settled[name].UID, "pod %s was replaced", name)
+				} else {
+					assert.NotEqual(t, original, settled[name].UID, "pod %s was not replaced", name)
+				}
 			}
 			if tt.drain != nil {
 				assert.Equal(t, draining.Annotations, settled[draining.Name].Annotations, "the extra pod keeps its drain start time")
@@ -721,6 +736,45 @@ func TestReconcileRestoresMissingPodIndex(t *testing.T) {
 			assert.Equal(t, settled, reconcile(), "another reconcile must not change the pods")
 		})
 	}
+}
+
+func TestReconcileScalesDownWhenMissingPodCannotBeCreated(t *testing.T) {
+	ctx := context.Background()
+	podSet := &orchestrationv1alpha1.PodSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-podset", Namespace: "test-namespace", Finalizers: []string{PodSetFinalizer}},
+		Spec:       orchestrationv1alpha1.PodSetSpec{PodGroupSize: 2, RecoveryPolicy: orchestrationv1alpha1.ReplaceUnhealthy},
+	}
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, orchestrationv1alpha1.AddToScheme(scheme))
+	builder := clientFake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(podSet).WithObjects(podSet)
+	for i := 1; i <= 3; i++ {
+		pod := podSetScaleDownPod("test-podset-"+strconv.Itoa(i), i)
+		builder = builder.WithObjects(&pod)
+	}
+	quotaErr := apierrors.NewForbidden(corev1.Resource("pods"), "test-podset-0", errors.New("exceeded quota"))
+	cli := builder.WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			return quotaErr
+		},
+	}).Build()
+	reconciler := &PodSetReconciler{
+		Client:        cli,
+		Scheme:        scheme,
+		EventRecorder: record.NewFakeRecorder(100),
+		DynamicClient: dynamicFake.NewSimpleDynamicClient(scheme),
+	}
+
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(podSet)})
+	assert.ErrorIs(t, err, quotaErr)
+
+	pods := &corev1.PodList{}
+	require.NoError(t, cli.List(ctx, pods))
+	names := make([]string, 0, len(pods.Items))
+	for _, pod := range pods.Items {
+		names = append(names, pod.Name)
+	}
+	assert.ElementsMatch(t, []string{"test-podset-1", "test-podset-2"}, names)
 }
 
 func podSetScaleDownPod(name string, index int) corev1.Pod {

@@ -18,6 +18,7 @@ package podset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -256,14 +257,17 @@ func (r *PodSetReconciler) reconcilePods(ctx context.Context, podSet *orchestrat
 	// leaves a higher index in its place. A pod being deleted still holds its name, so its index
 	// is not missing yet.
 	missing := missingPodIndices(podList.Items, desiredPodCount)
+	var createErr error
 	if currentPodCount >= desiredPodCount && len(missing) > 0 {
 		switch podSet.Spec.RecoveryPolicy {
 		case orchestrationv1alpha1.ReplaceUnhealthy:
-			created, err := r.createPods(ctx, podSet, missing)
-			if err != nil || created > 0 {
-				return controllerdrain.Result{}, err
+			var created int
+			created, createErr = r.createPods(ctx, podSet, missing)
+			if created > 0 {
+				return controllerdrain.Result{}, createErr
 			}
-			// Nothing could be created, so go on and remove any surplus pods.
+			// Nothing could be created, so go on and remove any surplus pods: they may be what
+			// uses up the quota.
 		case orchestrationv1alpha1.RecreatePodRecreateStrategy:
 			return r.handleRecreateStrategy(ctx, podSet, activePods, desiredPodCount)
 		}
@@ -277,10 +281,12 @@ func (r *PodSetReconciler) reconcilePods(ctx context.Context, podSet *orchestrat
 			return r.handleRecreateStrategy(ctx, podSet, activePods, desiredPodCount)
 		}
 	} else if currentPodCount > desiredPodCount {
-		return r.handleScaleDown(ctx, podSet, activePods, currentPodCount, desiredPodCount)
+		result, err := r.handleScaleDown(ctx, podSet, activePods, currentPodCount, desiredPodCount)
+		return result, errors.Join(createErr, err)
 	}
 
-	return r.cancelStaleScaleInDrain(ctx, podSet, activePods, nil)
+	result, err := r.cancelStaleScaleInDrain(ctx, podSet, activePods, nil)
+	return result, errors.Join(createErr, err)
 }
 
 func (r *PodSetReconciler) handleReplaceUnhealthy(ctx context.Context, podSet *orchestrationv1alpha1.PodSet,
