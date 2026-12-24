@@ -684,6 +684,29 @@ func TestMemoryStore(t *testing.T) {
 			}
 		})
 
+		t.Run("UpdateModelDeploymentTemplate_AlreadyExists", func(t *testing.T) {
+			tpl, err := s.CreateModelDeploymentTemplate(ctx, &pb.CreateModelDeploymentTemplateRequest{
+				Name:    "template-to-rename",
+				ModelId: "model-mock-vllm",
+				Version: "v0.0.1",
+				Spec: &pb.ModelDeploymentTemplateSpec{
+					Engine:         &pb.EngineSpec{Type: "vllm"},
+					DeploymentMode: "dedicated",
+				},
+			})
+			if err != nil {
+				t.Fatalf("CreateModelDeploymentTemplate for rename test failed: %v", err)
+			}
+			_, err = s.UpdateModelDeploymentTemplate(ctx, &pb.UpdateModelDeploymentTemplateRequest{
+				Id:      tpl.Id,
+				ModelId: "model-mock-vllm",
+				Name:    "mock-vllm",
+			})
+			if got := status.Code(err); got != codes.AlreadyExists {
+				t.Errorf("rename onto an existing template: code = %v, want AlreadyExists (err: %v)", got, err)
+			}
+		})
+
 		t.Run("UpdateModelDeploymentTemplate_NotFound", func(t *testing.T) {
 			req := &pb.UpdateModelDeploymentTemplateRequest{
 				Id:      "non-existent",
