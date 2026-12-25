@@ -523,21 +523,17 @@ func (c *Store) donePodStats(ctx *types.RoutingContext, requestID string, modelN
 }
 
 func (c *Store) writeRequestTraceToStorage(roundT int64) {
-	// Save and reset trace context, atomicity is guaranteed.
-	var requestTrace *utils.SyncMap[string, *RequestTrace]
-	numTraces := atomic.LoadInt32(&c.numRequestsTraces)
-	requestTrace, c.requestTrace = c.requestTrace, &utils.SyncMap[string, *RequestTrace]{}
-	numResetTo := int32(0)
-	// TODO: Adding a unit test here.
-	for !atomic.CompareAndSwapInt32(&c.numRequestsTraces, numTraces, numResetTo) {
-		// If new traces added to reset map, assert updatedNumTraces >= numTraces regardless duplication.
-		updatedNumTraces := atomic.LoadInt32(&c.numRequestsTraces)
-		numTraces, numResetTo = updatedNumTraces, updatedNumTraces-numTraces
-	}
+	// Detach every open trace before writing any, so slow storage does not stretch the window.
+	// Requests that arrive meanwhile open a new trace through getRequestTrace.
+	traces := map[string]*RequestTrace{}
+	c.requestTrace.Range(func(modelName string, trace *RequestTrace) bool {
+		c.requestTrace.Delete(modelName)
+		atomic.AddInt32(&c.numRequestsTraces, -1)
+		traces[modelName] = trace
+		return true
+	})
 
-	requestTrace.Range(func(modelName string, trace *RequestTrace) bool {
-		requestTrace.Store(modelName, nil) // Simply assign nil instead of delete
-
+	for modelName, trace := range traces {
 		trace.Lock()
 		pending := 0
 		queueing := 0
@@ -548,21 +544,20 @@ func (c *Store) writeRequestTraceToStorage(roundT int64) {
 			}
 		}
 		traceMap := trace.ToMapLocked(pending, queueing)
-		trace.RecycleLocked()
+		trace.recycler = nil // Retired, not pooled: a request may still hold this trace.
 		trace.Unlock()
 
 		value, err := sonic.Marshal(traceMap)
 		if err != nil {
 			klog.ErrorS(err, "error to marshall request trace for redis set")
-			return true
+			continue
 		}
 
 		key := fmt.Sprintf("aibrix:%v_request_trace_%v", modelName, roundT)
 		if _, err = c.redisClient.Set(context.Background(), key, value, expireWriteRequestTraceIntervalInMins*time.Minute).Result(); err != nil {
 			klog.Error(err)
 		}
-		return true
-	})
+	}
 
 	klog.V(5).Infof("writeRequestTraceWithKey: %v", roundT)
 }
