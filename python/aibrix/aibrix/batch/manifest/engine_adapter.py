@@ -35,6 +35,7 @@ from aibrix.batch.template import (
     EngineSpec,
     EngineType,
     ModelDeploymentTemplateSpec,
+    WeightQuantization,
 )
 
 
@@ -163,11 +164,7 @@ def _build_vllm_args(
     # 4. Quantization
     q = spec.quantization
     if q.weight is not None:
-        if q.weight.value in {"bf16", "fp16"}:
-            dtype = {"bf16": "bfloat16", "fp16": "float16"}[q.weight.value]
-            args.extend(["--dtype", dtype])
-        else:
-            args.extend(["--quantization", q.weight.value])
+        args.extend(_weight_args(q.weight))
     if q.kv_cache is not None:
         args.extend(["--kv-cache-dtype", q.kv_cache.value])
 
@@ -214,6 +211,12 @@ def _engine_args_extras(
     EngineArgsSpec's lenient model_config (extra='allow').
     """
     return {k: v for k, v in dumped.items() if k not in typed_fields}
+
+
+def _weight_args(weight: WeightQuantization) -> List[str]:
+    """vLLM and SGLang take bf16/fp16 as a dtype, not as a quantization method."""
+    dtype = {"bf16": "bfloat16", "fp16": "float16"}.get(weight.value)
+    return ["--dtype", dtype] if dtype else ["--quantization", weight.value]
 
 
 def _build_sglang_args(
@@ -270,7 +273,7 @@ def _build_sglang_args(
 
     q = spec.quantization
     if q.weight is not None:
-        args.extend(["--quantization", q.weight.value])
+        args.extend(_weight_args(q.weight))
     if q.kv_cache is not None:
         args.extend(["--kv-cache-dtype", q.kv_cache.value])
 
