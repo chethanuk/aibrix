@@ -58,7 +58,9 @@ func (w *ModelWarmupWebhook) ValidateUpdate(_ context.Context, oldObj, newObj ru
 	if !equality.Semantic.DeepEqual(oldWarmup.Spec, newWarmup.Spec) {
 		return nil, field.Forbidden(field.NewPath("spec"), "ModelWarmup spec is immutable")
 	}
-	return nil, validateModelWarmup(newWarmup)
+	// The spec is unchanged. Objects stored without this webhook may hold an invalid spec
+	// and must still accept metadata updates, including finalizer removal on deletion.
+	return nil, nil
 }
 
 func (w *ModelWarmupWebhook) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {

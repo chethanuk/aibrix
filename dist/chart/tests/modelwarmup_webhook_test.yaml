@@ -1,0 +1,37 @@
+suite: Test ModelWarmup Admission Webhook
+templates:
+  - webhook/webhooks.yaml
+tests:
+  # Must match vmodelwarmup.kb.io in config/webhook/manifests.yaml. Without this
+  # entry the API server never calls the ModelWarmup validator.
+  - it: should send ModelWarmup creates and updates to the validator
+    release:
+      namespace: custom-namespace
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    asserts:
+      - contains:
+          path: webhooks
+          count: 1
+          content:
+            admissionReviewVersions:
+              - v1
+            clientConfig:
+              service:
+                name: aibrix-webhook-service
+                namespace: custom-namespace
+                path: /validate-model-aibrix-ai-v1alpha1-modelwarmup
+            failurePolicy: Fail
+            name: vmodelwarmup.kb.io
+            rules:
+              - apiGroups:
+                  - model.aibrix.ai
+                apiVersions:
+                  - v1alpha1
+                operations:
+                  - CREATE
+                  - UPDATE
+                resources:
+                  - modelwarmups
+            sideEffects: None
