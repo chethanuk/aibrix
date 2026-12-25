@@ -65,6 +65,24 @@ def test_vllm_quantization_mapping_is_preserved(weight):
     assert args[args.index("--quantization") + 1] == weight
 
 
+@pytest.mark.parametrize("serve_args", [[], ["--dtype", "auto"]])
+@pytest.mark.parametrize(
+    "weight,expected",
+    [
+        ("bf16", ["--dtype", "bfloat16"]),
+        ("fp16", ["--dtype", "float16"]),
+        ("fp8", ["--quantization", "fp8"]),
+        ("awq", ["--quantization", "awq"]),
+        ("gptq", ["--quantization", "gptq"]),
+    ],
+)
+def test_sglang_weight_uses_supported_flag(weight, expected, serve_args):
+    spec = template("sglang", "0.5.22", quantization={"weight": weight})
+    spec.engine.serve_args = list(serve_args)
+    model = ["--model-path", "Qwen/Qwen2.5-7B"]
+    assert build_engine_args(spec) == model + expected + serve_args
+
+
 @pytest.mark.parametrize(
     "version",
     ["0.18.0", "0.32.0", "v0.32.0", "0.32.0+vendor", "0.18-rc1", "0.18a", "0.18.0rc1"],
