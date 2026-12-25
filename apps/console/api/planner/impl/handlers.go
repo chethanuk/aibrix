@@ -407,11 +407,40 @@ func submitToMDS(p *Planner, job *queuedJob) {
 		klog.Infof("[planner] effective BatchParams: %s", batchParamsJson)
 	}
 
+	// Record the attempt first: MDS does not deduplicate by job ID, so after a
+	// restart Recover must know that this job may already have a batch.
+	job.mu.Lock()
+	if job.status != plannerapi.JobStatusResourcePreparing {
+		job.mu.Unlock()
+		return
+	}
+	job.submittingAt = time.Now().UTC()
+	job.mu.Unlock()
+	if err := p.save(ctx, job); err != nil {
+		klog.Warningf("[planner] submission of job_id=%q postponed, cannot record it: %v", jobID, err)
+		job.mu.Lock()
+		job.submittingAt = time.Time{}
+		job.mu.Unlock()
+		return
+	}
+	job.mu.Lock()
+	if job.status != plannerapi.JobStatusResourcePreparing {
+		// Cancelled while the attempt was being recorded: no batch was created.
+		job.submittingAt = time.Time{}
+		job.mu.Unlock()
+		p.persist(ctx, job)
+		return
+	}
+	job.mu.Unlock()
+
 	submitStart := time.Now().UTC()
 	batch, err := p.bc.CreateBatch(ctx, batchParams, aibrix)
 	if err != nil {
 		klog.Warningf("[planner] CreateBatch failed job_id=%q: %v", jobID, err)
 		metrics.Emitter.Counter(metricConsolePlannerError, 1, metrics.T("method", "submit_to_mds"), metrics.T("reason", "create_batch_failed"))
+		job.mu.Lock()
+		job.submittingAt = time.Time{}
+		job.mu.Unlock()
 		p.markFailed(ctx, job, plannerapi.JobStatusSubmitFailed, err)
 		return
 	}
@@ -430,7 +459,6 @@ func submitToMDS(p *Planner, job *queuedJob) {
 	if batch.ExpiresAt > 0 {
 		job.expiresAt = time.Unix(batch.ExpiresAt, 0).UTC()
 	}
-	job.submittingAt = time.Now().UTC()
 	job.readyToSubmit = false // Clear flag after submission
 	job.extraBody = aibrixBodyJson
 	if job.status == plannerapi.JobStatusCancelling {

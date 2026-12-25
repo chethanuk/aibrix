@@ -18,6 +18,7 @@ package impl
 
 import (
 	"encoding/json"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,9 @@ type queuedJob struct {
 
 	// mu protects fields that may be accessed concurrently
 	mu sync.RWMutex
+	// saveMu keeps store writes in order, so an older snapshot never replaces a
+	// newer one. Take it before mu.
+	saveMu sync.Mutex
 
 	queue pu.PriorityQueue[*queuedJob]
 	batch *openai.Batch // MDS batch object
@@ -71,6 +75,60 @@ type queuedJob struct {
 	// and cleanup tasks for the same job.
 	workInFlight atomic.Bool
 	extraBody    json.RawMessage
+	// restoreErr is set when the stored row cannot give back the original request.
+	restoreErr error
+}
+
+// storedRequest holds the parts of an EnqueueRequest that have no job column.
+// It is kept in the row's metadata until the batch is submitted, so that a
+// restarted Console can still provision and submit the job.
+type storedRequest struct {
+	ModelTemplate             *plannerapi.ModelTemplateRef `json:"model_template,omitempty"`
+	Replicas                  int                          `json:"replicas,omitempty"`
+	Client                    *plannerapi.ClientConfig     `json:"client,omitempty"`
+	RequestCountTotal         int32                        `json:"request_count_total,omitempty"`
+	OutputExpiresAfterSeconds int64                        `json:"output_expires_after_seconds,omitempty"`
+}
+
+// awaitingSubmission reports whether a job still needs its full request.
+func awaitingSubmission(status plannerapi.JobStatus, batchID string) bool {
+	switch status {
+	case plannerapi.JobStatusQueued, plannerapi.JobStatusPlanned, plannerapi.JobStatusResourcePreparing:
+		return batchID == ""
+	}
+	return false
+}
+
+func restoreRequest(req *plannerapi.EnqueueRequest, status plannerapi.JobStatus, value string) error {
+	if value == "" {
+		// Row from an older Console. A queued job without a template needs nothing
+		// more, but one past that state may already have a batch.
+		if req.ModelTemplate == nil && status != plannerapi.JobStatusResourcePreparing {
+			return nil
+		}
+		return fmt.Errorf("cannot resume job %q after a Console restart: its stored request is missing, create the job again", req.JobID)
+	}
+	var stored storedRequest
+	err := json.Unmarshal([]byte(value), &stored)
+	row := req.ModelTemplate
+	if err == nil && row != nil && (stored.ModelTemplate == nil ||
+		stored.ModelTemplate.Name != row.Name || stored.ModelTemplate.Version != row.Version) {
+		err = fmt.Errorf("template %q is not in it", row.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot resume job %q after a Console restart: its stored request is unreadable, create the job again: %w", req.JobID, err)
+	}
+	req.ModelTemplate = stored.ModelTemplate
+	req.Client = stored.Client
+	req.RequestCountTotal = stored.RequestCountTotal
+	req.BatchParams.OutputExpiresAfter.Seconds = stored.OutputExpiresAfterSeconds
+	if stored.Replicas > 0 {
+		if req.ResourceRequest == nil {
+			req.ResourceRequest = &plannerapi.ResourceRequest{}
+		}
+		req.ResourceRequest.Replicas = stored.Replicas
+	}
+	return nil
 }
 
 func (j *queuedJob) Key() string {
@@ -188,6 +246,7 @@ func modelToJob(rec *models.Job) *queuedJob {
 	}
 
 	var extraBody json.RawMessage
+	var storedRequestValue string
 	if len(rec.Metadata) > 0 {
 		var m map[string]string
 		if err := json.Unmarshal(rec.Metadata, &m); err == nil {
@@ -210,10 +269,16 @@ func modelToJob(rec *models.Job) *queuedJob {
 				}
 				delete(m, common.MetadataConsoleProviderConfig)
 			}
+			storedRequestValue = m[common.MetadataConsoleStoredRequest]
+			delete(m, common.MetadataConsoleStoredRequest)
 			req.BatchParams.Metadata = m
 		} else {
 			klog.Errorf("modelToJob: failed to marshal metadata: %v", err)
 		}
+	}
+	var restoreErr error
+	if awaitingSubmission(plannerapi.JobStatus(rec.Status), rec.BatchID) {
+		restoreErr = restoreRequest(req, plannerapi.JobStatus(rec.Status), storedRequestValue)
 	}
 	// Hydrate batch object from MDS-owned fields stored in DB
 	batch := batchFromModel(rec)
@@ -243,18 +308,35 @@ func modelToJob(rec *models.Job) *queuedJob {
 		completedAt:         utils.TimeOrZero(rec.CompletedAt),
 		batch:               batch,
 		extraBody:           extraBody,
+		restoreErr:          restoreErr,
 	}
 }
 
 // jobToModel projects a queuedJob into the storage row.
 func jobToModel(j *queuedJob) *models.Job {
-	metadata := make(map[string]string, len(j.req.BatchParams.Metadata)+1)
+	metadata := make(map[string]string, len(j.req.BatchParams.Metadata)+2)
 	for key, value := range j.req.BatchParams.Metadata {
 		metadata[key] = value
 	}
 	if j.req.ResourceRequest != nil && len(j.req.ResourceRequest.ProviderConfig) > 0 {
 		if providerConfigValue, err := json.Marshal(j.req.ResourceRequest.ProviderConfig); err == nil {
 			metadata[common.MetadataConsoleProviderConfig] = string(providerConfigValue)
+		}
+	}
+	if awaitingSubmission(j.status, j.batchID) {
+		stored := storedRequest{
+			ModelTemplate:             j.req.ModelTemplate,
+			Client:                    j.req.Client,
+			RequestCountTotal:         j.req.RequestCountTotal,
+			OutputExpiresAfterSeconds: j.req.BatchParams.OutputExpiresAfter.Seconds,
+		}
+		if j.req.ResourceRequest != nil {
+			stored.Replicas = j.req.ResourceRequest.Replicas
+		}
+		if value, err := json.Marshal(stored); err == nil {
+			metadata[common.MetadataConsoleStoredRequest] = string(value)
+		} else {
+			klog.Errorf("jobToModel: job_id=%q cannot be resumed after a restart: %v", j.req.JobID, err)
 		}
 	}
 
