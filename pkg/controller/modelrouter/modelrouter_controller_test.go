@@ -111,6 +111,49 @@ func TestBuildHTTPRouteMatchesImageGenerations(t *testing.T) {
 	}
 }
 
+func TestCreatedHTTPRouteMatchesInferencePaths(t *testing.T) {
+	m := newEventTestRouter(t)
+	m.createHTTPRoute("default", modelWorkloadLabels("demo", "8000"), nil)
+	paths := routeMatchPaths(getHTTPRoute(t, m.Client, "demo"))
+
+	// Listed by hand: ranging over modelPaths would still pass after a path is removed from it.
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"completions", "/v1/completions"},
+		{"chat completions", "/v1/chat/completions"},
+		{"responses", "/v1/responses"},
+		{"messages", "/v1/messages"},
+		{"embeddings", "/v1/embeddings"},
+		{"rerank", "/v1/rerank"},
+		{"SGLang classify", "/v1/classify"},
+		{"vLLM classify", "/classify"},
+		{"decisions", "/v1/decisions"},
+		{"systemone", "/v1/systemone"},
+		{"score", "/v1/score"},
+		{"xdit image generation", "/generate"},
+		{"xdit video generation", "/generatevideo"},
+		{"image edits", "/v1/images/edits"},
+		{"video", "/v1/video"},
+		{"videos", "/v1/videos"},
+		{"audio transcriptions", "/v1/audio/transcriptions"},
+		{"audio translations", "/v1/audio/translations"},
+		{"audio speech", "/v1/audio/speech"},
+		{"audio voices", "/v1/audio/voices"},
+		{"audio generate", "/v1/audio/generate"},
+		{"tokenize", "/tokenize"},
+		{"pooling", "/pooling"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !slices.Contains(paths, tt.path) {
+				t.Errorf("created HTTPRoute does not match %s, got %v", tt.path, paths)
+			}
+		})
+	}
+}
+
 func TestAppendCustomModelRouterPaths(t *testing.T) {
 
 	modelHeaderMatch := gatewayv1.HTTPHeaderMatch{
