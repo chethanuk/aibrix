@@ -33,7 +33,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
@@ -326,6 +328,13 @@ func (m *ModelRouter) updateRouteFromWorkload(oldObj, newObj interface{}) {
 		klog.ErrorS(err, "Failed to get new object metadata")
 		return
 	}
+	// The delete handler only sees the latest model name, so the old route is
+	// removed here even if the workload is already being deleted.
+	oldName, hadModel := constants.ModelNameFromMetadata(oldMeta.GetLabels(), oldMeta.GetAnnotations())
+	newName, _ := constants.ModelNameFromMetadata(newMeta.GetLabels(), newMeta.GetAnnotations())
+	if hadModel && oldName != newName {
+		m.deleteUnusedHTTPRoute(oldName)
+	}
 	// A workload being deleted must not recreate the route that the delete
 	// handler is about to remove.
 	if newMeta.GetDeletionTimestamp() != nil {
@@ -376,10 +385,20 @@ func (m *ModelRouter) createHTTPRoute(namespace string, labels map[string]string
 		}
 	} else {
 		klog.Infof("httproute: %v created for model: %v", httpRoute.Name, modelName)
+		m.markCreatedHTTPRoute(httpRoute)
 	}
 
 	if m.gatewayNamespace() != namespace {
 		m.createReferenceGrant(namespace)
+	}
+}
+
+// markCreatedHTTPRoute records the UID that the API server gave to a new route.
+// The UID in the patch makes it fail on a route that replaced the new one.
+func (m *ModelRouter) markCreatedHTTPRoute(route *gatewayv1.HTTPRoute) {
+	patch := fmt.Sprintf(`{"metadata":{"uid":%q,"annotations":{%q:%q}}}`, route.UID, constants.HTTPRouteAnnoCreatedUID, route.UID)
+	if err := m.Patch(context.Background(), route, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+		klog.ErrorS(err, "Failed to mark httproute, it will stay if the model name changes", "name", route.Name)
 	}
 }
 
@@ -539,6 +558,57 @@ func (m *ModelRouter) deleteHTTPRoute(namespace string, labels, annotations map[
 				"namespace", namespace)
 		}
 	}
+}
+
+// deleteUnusedHTTPRoute deletes the route this controller created for a model
+// that a workload stopped serving, unless a workload in any namespace still
+// serves it. On any doubt the route stays.
+func (m *ModelRouter) deleteUnusedHTTPRoute(modelName string) {
+	m.routeMu.Lock()
+	defer m.routeMu.Unlock()
+
+	ctx := context.Background()
+	hasModel, _, err := m.namespaceModelWorkloadState(ctx, metav1.NamespaceAll, modelName)
+	if err != nil {
+		klog.ErrorS(err, "Failed to check remaining workloads, keeping httproute", "model", modelName)
+		return
+	}
+	if hasModel {
+		return
+	}
+
+	var route gatewayv1.HTTPRoute
+	key := client.ObjectKey{Namespace: m.gatewayNamespace(), Name: utils.ModelRouterName(modelName)}
+	if err := m.Get(ctx, key, &route); err != nil {
+		if !apierrors.IsNotFound(err) {
+			klog.ErrorS(err, "Failed to get httproute, keeping it", "model", modelName)
+		}
+		return
+	}
+	if uid, ok := route.Annotations[constants.HTTPRouteAnnoCreatedUID]; !ok || uid != string(route.UID) {
+		return
+	}
+	// A user can apply a manifest over the controller's route, which keeps the
+	// UID and the mark, but adds a second field manager.
+	managers := sets.New[string]()
+	for _, field := range route.ManagedFields {
+		if field.Subresource == "" {
+			managers.Insert(field.Manager)
+		}
+	}
+	if managers.Len() != 1 {
+		return
+	}
+
+	// The read can come from the cache, so delete only the exact object it returned.
+	err = m.Delete(ctx, &route, client.Preconditions{UID: &route.UID, ResourceVersion: &route.ResourceVersion})
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			klog.ErrorS(err, "Failed to delete httproute, keeping it", "model", modelName)
+		}
+		return
+	}
+	klog.Infof("httproute: %v deleted for model: %v", route.Name, modelName)
 }
 
 func (m *ModelRouter) deleteReferenceGrant(ctx context.Context, namespace string, hasModelWorkload bool) error {
