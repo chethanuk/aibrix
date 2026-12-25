@@ -21,6 +21,9 @@ To enable observability for your AIBrix deployment, we provide **Built-in Grafan
 5. **Phase 0 Performance Baseline Dashboard**
     - Strategy-independent gateway performance telemetry (traffic demand vs. ready capacity, daily/weekly peak patterns, separate gateway vs. engine queue wait percentiles, TTFT/TPOT by provenance source, concurrency curves, token length distributions, GPU/replica efficiency, P/D breakdown, unbiased prefix cache efficiency, and collector data quality). Requires ``AIBRIX_PERF_COLLECTOR_ENABLED=true``.
 
+6. **Envoy Gateway Plugins Dashboard**
+    - Shows gateway plugin routing: per-Pod load balancing, prefix cache routing, gateway counters, and resource usage.
+
 Prerequisites
 -------------
 
@@ -91,10 +94,19 @@ These dashboards offer insights into system performance, request patterns, error
 You can import them into your Grafana instance by uploading the corresponding JSON files.
 Ensure your Prometheus data source is correctly configured before importing. Once imported, the dashboards will begin displaying live metrics as long as `ServiceMonitor` resources are properly set up and the kube-prometheus stack is actively scraping data.
 
+To install all of them into an existing Grafana folder with one Prometheus data source, run this from a checkout with ``GRAFANA_URL`` and ``GRAFANA_TOKEN`` (or ``GRAFANA_USER`` and ``GRAFANA_PASSWORD``) set:
+
+.. code-block:: bash
+
+    python3 observability/grafana/import_dashboards.py --folder <folder-uid> --datasource <prometheus-datasource-uid>
+
+A repeat run overwrites the dashboards with the same UIDs and leaves other dashboards alone. Per-dashboard prerequisites are listed in ``observability/grafana/README.md``.
+
 See ``observability/grafana/README.md`` for the ModelClaim metric contract and import notes.
 
 - `AIBrix Control Plane Runtime Dashboard <https://raw.githubusercontent.com/vllm-project/aibrix/main/observability/grafana/AIBrix_Control_Plane_Runtime_Dashboard.json>`_
 - `AIBrix Envoy Gateway Dashboard <https://raw.githubusercontent.com/vllm-project/aibrix/main/observability/grafana/AIBrix_Envoy_Gateway_Dashboard.json>`_
+- `AIBrix Envoy Gateway Plugins Dashboard <https://raw.githubusercontent.com/vllm-project/aibrix/main/observability/grafana/AIBrix_Envoy_Gateway_Plugins_Dashboard.json>`_
 - `AIBrix vLLM Engine Dashboard <https://raw.githubusercontent.com/vllm-project/aibrix/main/observability/grafana/AIBrix_vLLM_Engine_Dashboard.json>`_
 - `AIBrix ModelClaim Runtime Dashboard <https://raw.githubusercontent.com/vllm-project/aibrix/main/observability/grafana/AIBrix_ModelClaim_Runtime_Dashboard.json>`_
 - `AIBrix Phase 0 Performance Baseline Dashboard <https://raw.githubusercontent.com/vllm-project/aibrix/main/observability/grafana/AIBrix_Phase0_Performance_Baseline_Dashboard.json>`_

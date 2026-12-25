@@ -88,6 +88,16 @@ msgstr ""
 "token 长度分布、GPU/副本效率、P/D 拆解、无偏前缀缓存效率以及采集数据质量。"
 "需要启用 ``AIBRIX_PERF_COLLECTOR_ENABLED=true`` 。"
 
+#: ../../source/production/observability.rst:24
+msgid "**Envoy Gateway Plugins Dashboard**"
+msgstr "**Envoy Gateway Plugins 仪表板**"
+
+#: ../../source/production/observability.rst:25
+msgid ""
+"Shows gateway plugin routing: per-Pod load balancing, prefix cache "
+"routing, gateway counters, and resource usage."
+msgstr "展示网关插件的路由情况：各 Pod 的负载均衡、前缀缓存路由、网关计数器和资源用量。"
+
 #: ../../source/production/observability.rst:22
 msgid "Prerequisites"
 msgstr "前置条件"
@@ -173,6 +183,24 @@ msgstr ""
 "``1m``/``5m``/``1h``/``1d`` Prometheus 记录规则（仪表盘中的日/周流量与峰谷面板依赖该规则），长期留存配置示例见 "
 "``observability/monitor/prometheus_remote_write_phase0.example.yaml`` 。"
 
+#: ../../source/production/observability.rst:94
+msgid ""
+"To install all of them into an existing Grafana folder with one Prometheus"
+" data source, run this from a checkout with ``GRAFANA_URL`` and "
+"``GRAFANA_TOKEN`` (or ``GRAFANA_USER`` and ``GRAFANA_PASSWORD``) set:"
+msgstr ""
+"要将全部仪表盘安装到一个已有的 Grafana 文件夹并使用同一个 Prometheus 数据源，请在代码仓库中设置 "
+"``GRAFANA_URL`` 和 ``GRAFANA_TOKEN``（或 ``GRAFANA_USER`` 和 ``GRAFANA_PASSWORD``）后运行："
+
+#: ../../source/production/observability.rst:100
+msgid ""
+"A repeat run overwrites the dashboards with the same UIDs and leaves other"
+" dashboards alone. Per-dashboard prerequisites are listed in "
+"``observability/grafana/README.md``."
+msgstr ""
+"重复运行会覆盖 UID 相同的仪表盘，其他仪表盘保持不变。各仪表盘的前置条件见 "
+"``observability/grafana/README.md``。"
+
 #: ../../source/production/observability.rst:72
 msgid ""
 "See ``observability/grafana/README.md`` for optional "
@@ -241,6 +269,16 @@ msgid ""
 msgstr ""
 "`AIBrix Envoy Gateway Dashboard <https://raw.githubusercontent.com/vllm-"
 "project/aibrix/main/observability/grafana/AIBrix_Envoy_Gateway_Dashboard.json>`_"
+
+#: ../../source/production/observability.rst:109
+msgid ""
+"`AIBrix Envoy Gateway Plugins Dashboard "
+"<https://raw.githubusercontent.com/vllm-"
+"project/aibrix/main/observability/grafana/AIBrix_Envoy_Gateway_Plugins_Dashboard.json>`_"
+msgstr ""
+"`AIBrix Envoy Gateway Plugins Dashboard "
+"<https://raw.githubusercontent.com/vllm-"
+"project/aibrix/main/observability/grafana/AIBrix_Envoy_Gateway_Plugins_Dashboard.json>`_"
 
 #: ../../source/production/observability.rst:77
 msgid ""

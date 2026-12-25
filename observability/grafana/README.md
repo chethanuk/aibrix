@@ -10,6 +10,7 @@ metrics (typically via `kube-prometheus-stack` and the ServiceMonitors under
 |------|---------|
 | `AIBrix_Control_Plane_Runtime_Dashboard.json` | Controller-runtime reconcile / workqueue / process resources |
 | `AIBrix_Envoy_Gateway_Dashboard.json` | Envoy Gateway proxy traffic |
+| `AIBrix_Envoy_Gateway_Plugins_Dashboard.json` | Gateway plugin routing, latency, tokens and container resources |
 | `AIBrix_vLLM_Engine_Dashboard.json` | vLLM engine latency and throughput |
 | `AIBrix_ModelClaim_Runtime_Dashboard.json` | ModelClaim lifecycle + warm-pool KV / HBM density |
 | `AIBrix_Phase0_Performance_Baseline_Dashboard.json` | Strategy-independent Phase 0 performance telemetry (traffic vs. capacity, daily/weekly peak patterns, gateway vs. engine queue wait, TTFT/TPOT by source, concurrency curves, token distributions, GPU/replica efficiency, P/D breakdown, cache efficiency, data quality) |
@@ -29,6 +30,49 @@ later incomplete-EOF, gRPC receive-error, and pre-receive context-cancel counter
 Send-failure and shutdown accounting are unchanged.
 
 ## Import
+
+### All dashboards with one command
+
+From the repository root, with Python 3:
+
+```bash
+export GRAFANA_URL=http://localhost:3000
+read -rs GRAFANA_TOKEN && export GRAFANA_TOKEN   # or export GRAFANA_USER and GRAFANA_PASSWORD
+python3 observability/grafana/import_dashboards.py \
+  --folder <folder-uid> --datasource <prometheus-datasource-uid>
+```
+
+The folder and the Prometheus data source must already exist; their UIDs are in
+the Grafana page URLs. The credentials need permission to read the data source
+and the folder, and to read, create and write dashboards in that folder. The command
+installs every JSON file in this directory and changes nothing in Prometheus.
+Running it again updates the same dashboards, matched by their `uid`: a
+dashboard with one of those UIDs is overwritten, including edits made in
+Grafana, and moved into the chosen folder. Other dashboards are left alone; one
+in the folder with the same title as a shipped dashboard but another `uid`
+stops the run with `name-exists` on Grafana 11.4 and older.
+
+### Prerequisites per dashboard
+
+A dashboard installs without its metrics; the affected panels show no data until
+Prometheus scrapes them, except some ModelClaim Runtime panels, which show zero.
+The linked monitors match a manifest install in `aibrix-system`; other installs,
+including Helm, need matching selectors.
+A default `kube-prometheus-stack` install named `prometheus` selects monitors
+labelled `release: prometheus`, which the controller-manager monitor does not
+carry. The Plugins dashboard selects `job="aibrix-gateway-plugins"`, the Service
+name, so a Helm release with another Service name shows no data there.
+
+| Dashboard | Prometheus needs |
+|-----------|------------------|
+| Control Plane Runtime | [`service_monitor_controller_manager.yaml`](../monitor/service_monitor_controller_manager.yaml) |
+| Envoy Gateway | [`envoy_metrics_service.yaml`](../monitor/envoy_metrics_service.yaml) and [`service_monitor_gateway.yaml`](../monitor/service_monitor_gateway.yaml) |
+| Envoy Gateway Plugins | [`service_monitor_gateway_plugin.yaml`](../monitor/service_monitor_gateway_plugin.yaml); cAdvisor and `kube-state-metrics` for the resource panels. Prefix cache and P/D panels also need those features in use |
+| vLLM Engine | A scrape of the model pods, such as [`service_monitor_vllm.yaml`](../monitor/service_monitor_vllm.yaml) |
+| ModelClaim Runtime | See [ModelClaim Runtime Dashboard](#modelclaim-runtime-dashboard) |
+| Phase 0 Performance Baseline | See [Phase 0 Performance Baseline Dashboard](#phase-0-performance-baseline-dashboard) |
+
+### One dashboard at a time
 
 1. Open Grafana → **Dashboards** → **New** → **Import**.
 2. Upload a JSON file from this directory (or paste the raw GitHub URL).
