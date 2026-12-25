@@ -18,6 +18,7 @@ package podset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -252,6 +253,26 @@ func (r *PodSetReconciler) reconcilePods(ctx context.Context, podSet *orchestrat
 	currentPodCount := len(activePods)
 	desiredPodCount := int(podSet.Spec.PodGroupSize)
 
+	// Enough pods is not the same as the right pods: a scale down while a low index is missing
+	// leaves a higher index in its place. A pod being deleted still holds its name, so its index
+	// is not missing yet.
+	missing := missingPodIndices(podList.Items, desiredPodCount)
+	var createErr error
+	if currentPodCount >= desiredPodCount && len(missing) > 0 {
+		switch podSet.Spec.RecoveryPolicy {
+		case orchestrationv1alpha1.ReplaceUnhealthy:
+			var created int
+			created, createErr = r.createPods(ctx, podSet, missing)
+			if created > 0 {
+				return controllerdrain.Result{}, createErr
+			}
+			// Nothing could be created, so go on and remove any surplus pods: they may be what
+			// uses up the quota.
+		case orchestrationv1alpha1.RecreatePodRecreateStrategy:
+			return r.handleRecreateStrategy(ctx, podSet, activePods, desiredPodCount)
+		}
+	}
+
 	if currentPodCount < desiredPodCount {
 		switch podSet.Spec.RecoveryPolicy {
 		case orchestrationv1alpha1.ReplaceUnhealthy:
@@ -260,10 +281,12 @@ func (r *PodSetReconciler) reconcilePods(ctx context.Context, podSet *orchestrat
 			return r.handleRecreateStrategy(ctx, podSet, activePods, desiredPodCount)
 		}
 	} else if currentPodCount > desiredPodCount {
-		return r.handleScaleDown(ctx, podSet, activePods, currentPodCount, desiredPodCount)
+		result, err := r.handleScaleDown(ctx, podSet, activePods, currentPodCount, desiredPodCount)
+		return result, errors.Join(createErr, err)
 	}
 
-	return r.cancelStaleScaleInDrain(ctx, podSet, activePods, nil)
+	result, err := r.cancelStaleScaleInDrain(ctx, podSet, activePods, nil)
+	return result, errors.Join(createErr, err)
 }
 
 func (r *PodSetReconciler) handleReplaceUnhealthy(ctx context.Context, podSet *orchestrationv1alpha1.PodSet,
@@ -297,32 +320,29 @@ func (r *PodSetReconciler) handleReplaceUnhealthy(ctx context.Context, podSet *o
 			desiredPodCount-currentPodCount, desiredPodCount)
 	}
 
-	existingIndices := map[int]struct{}{}
-	sortPodsByIndex(activePods)
-	for _, pod := range activePods {
-		if idxStr, ok := pod.Labels[constants.PodGroupIndexLabelKey]; ok {
-			if idx, err := strconv.Atoi(idxStr); err == nil {
-				existingIndices[idx] = struct{}{}
-			}
+	_, err := r.createPods(ctx, podSet, missingPodIndices(activePods, desiredPodCount))
+	return controllerdrain.Result{}, err
+}
+
+// createPods creates the pods for the given indices and returns how many it created.
+func (r *PodSetReconciler) createPods(ctx context.Context, podSet *orchestrationv1alpha1.PodSet, indices []int) (int, error) {
+	created := 0
+	for _, i := range indices {
+		pod, err := r.createPodFromTemplate(podSet, i)
+		if err != nil {
+			return created, fmt.Errorf("failed to create pod template: %w", err)
 		}
-	}
-	for i := 0; i < desiredPodCount; i++ {
-		if _, exists := existingIndices[i]; !exists {
-			pod, err := r.createPodFromTemplate(podSet, i)
-			if err != nil {
-				return controllerdrain.Result{}, fmt.Errorf("failed to create pod template: %w", err)
+		if err := r.Create(ctx, pod); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				klog.InfoS("Pod already exists, skipping", "pod", pod.Name, "podset", podSet.Name)
+				continue
 			}
-			if err := r.Create(ctx, pod); err != nil {
-				if apierrors.IsAlreadyExists(err) {
-					klog.InfoS("Pod already exists, skipping", "pod", pod.Name, "podset", podSet.Name)
-					continue
-				}
-				return controllerdrain.Result{}, fmt.Errorf("failed to create pod %v: %w", pod.Name, err)
-			}
-			klog.InfoS("Created pod (missing)", "pod", pod.Name, "podset", podSet.Name)
+			return created, fmt.Errorf("failed to create pod %v: %w", pod.Name, err)
 		}
+		created++
+		klog.InfoS("Created pod (missing)", "pod", pod.Name, "podset", podSet.Name)
 	}
-	return controllerdrain.Result{}, nil
+	return created, nil
 }
 
 func (r *PodSetReconciler) handleRecreateStrategy(ctx context.Context, podSet *orchestrationv1alpha1.PodSet,
@@ -368,7 +388,7 @@ func (r *PodSetReconciler) handleScaleDown(ctx context.Context, podSet *orchestr
 			"Deleting %d excess pods to meet desired count of %d", podsToDelete, desiredPodCount)
 	}
 
-	sortPodsByIndex(activePods)
+	sortPodsForScaleDown(activePods)
 	podList := make([]*v1.Pod, 0, podsToDelete)
 	for i := 0; i < podsToDelete; i++ {
 		podList = append(podList, &activePods[len(activePods)-1-i])
@@ -615,7 +635,7 @@ func filterReadyPods(pods []v1.Pod) []v1.Pod {
 // If index label is missing or invalid, return a large number to push it to the end.
 func getPodIndexFromLabels(pod v1.Pod) int {
 	if idxStr, ok := pod.Labels[constants.PodGroupIndexLabelKey]; ok {
-		if idx, err := strconv.Atoi(idxStr); err == nil {
+		if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 {
 			return idx
 		}
 	}
@@ -623,9 +643,42 @@ func getPodIndexFromLabels(pod v1.Pod) int {
 	return int(^uint(0) >> 1) // max int
 }
 
-// sortPodsByIndex sorts pods in ascending order of their PodGroupIndex
-func sortPodsByIndex(pods []v1.Pod) {
+// missingPodIndices returns the indices in [0, size) that no pod is labelled with.
+func missingPodIndices(pods []v1.Pod, size int) []int {
+	held := make(map[int]struct{}, len(pods))
+	for _, pod := range pods {
+		held[getPodIndexFromLabels(pod)] = struct{}{}
+	}
+	var missing []int
+	for i := 0; i < size; i++ {
+		if _, ok := held[i]; !ok {
+			missing = append(missing, i)
+		}
+	}
+	return missing
+}
+
+// sortPodsForScaleDown sorts pods in ascending order of their PodGroupIndex, with repeats of an
+// index last, so that scale down never removes the only pod of an index before a repeat.
+func sortPodsForScaleDown(pods []v1.Pod) {
 	sort.Slice(pods, func(i, j int) bool {
-		return getPodIndexFromLabels(pods[i]) < getPodIndexFromLabels(pods[j])
+		a, b := getPodIndexFromLabels(pods[i]), getPodIndexFromLabels(pods[j])
+		if a != b {
+			return a < b
+		}
+		return pods[i].Name < pods[j].Name
 	})
+	seen := make(map[int]struct{}, len(pods))
+	ordered := make([]v1.Pod, 0, len(pods))
+	var repeats []v1.Pod
+	for _, pod := range pods {
+		index := getPodIndexFromLabels(pod)
+		if _, ok := seen[index]; ok {
+			repeats = append(repeats, pod)
+			continue
+		}
+		seen[index] = struct{}{}
+		ordered = append(ordered, pod)
+	}
+	copy(pods, append(ordered, repeats...))
 }
