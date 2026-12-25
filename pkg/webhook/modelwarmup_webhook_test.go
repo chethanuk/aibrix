@@ -224,6 +224,20 @@ func TestModelWarmupWebhookRejectsUnknownModeAndSpecUpdates(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestModelWarmupWebhookAllowsMetadataUpdateOfStoredInvalidSpec(t *testing.T) {
+	stored := validModelWarmupForWebhookTest()
+	stored.Spec.Targets = []modelapi.ModelWarmupTarget{{NodeSelector: &metav1.LabelSelector{}}}
+	stored.Finalizers = []string{metav1.FinalizerDeleteDependents}
+	w := &ModelWarmupWebhook{}
+	_, err := w.ValidateCreate(context.Background(), stored)
+	require.Error(t, err)
+
+	updated := stored.DeepCopy()
+	updated.Finalizers = nil
+	_, err = w.ValidateUpdate(context.Background(), stored, updated)
+	require.NoError(t, err)
+}
+
 func TestModelWarmupWebhookAcceptsImageAndCustomWorkModes(t *testing.T) {
 	tests := map[string]*modelapi.ModelWarmup{
 		"image only":  validModelWarmupForWebhookTest(),
