@@ -196,11 +196,16 @@ func (s *workloadScale) GetCurrentReplicasFromScale(ctx context.Context, pa *aut
 
 	// Generic scaling - extract from spec.replicas
 	currentReplicasInt64, found, err := unstructured.NestedInt64(scale.Object, "spec", "replicas")
-	if !found {
-		return ReplicaCounts{}, fmt.Errorf("the 'replicas' field was not found in the scale object")
-	}
 	if err != nil {
-		return ReplicaCounts{}, fmt.Errorf("failed to get 'replicas' from scale: %w", err)
+		// err repeats the whole value, which can be too long for a status condition.
+		return ReplicaCounts{}, fmt.Errorf("failed to get 'replicas' from scale: spec must be an object and spec.replicas an integer")
+	}
+	if !found {
+		if !s.isStormServiceWorkload(scale) || scale.Object["spec"] == nil {
+			return ReplicaCounts{}, fmt.Errorf("the 'replicas' field was not found in the scale object")
+		}
+		// StormService replicas is optional and its default is never written to the object.
+		currentReplicasInt64 = int64((&orchestrationv1alpha1.StormServiceSpec{}).ResolvedReplicas())
 	}
 	return ReplicaCounts{Configured: int32(currentReplicasInt64), Observed: int32(currentReplicasInt64)}, nil
 }
