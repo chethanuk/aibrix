@@ -36,9 +36,9 @@ The template renderer translates shared settings into engine-specific CLI flags:
 
 - SGLang: `parallelism.pp` uses `--pipeline-parallel-size`, and
   `engine_args.block_size` uses `--page-size`.
-- vLLM: `quantization.weight: bf16` and `fp16` select `--dtype bfloat16`
-  and `--dtype float16`, respectively. Quantization methods such as AWQ and GPTQ
-  continue to use `--quantization`.
+- vLLM and SGLang: `quantization.weight: bf16` and `fp16` select
+  `--dtype bfloat16` and `--dtype float16`, respectively. Quantization methods
+  such as AWQ and GPTQ continue to use `--quantization`.
 - vLLM 0.18 and later removed `--swap-space`. Remove `engine_args.swap_space`
   from templates targeting these versions; an explicit value (including zero)
   raises a rendering error rather than producing an invalid container command.
