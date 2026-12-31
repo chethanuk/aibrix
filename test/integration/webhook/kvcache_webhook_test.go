@@ -145,4 +145,16 @@ var _ = ginkgo.Describe("kvcache default and validation", func() {
 			failed: false,
 		}),
 	)
+
+	ginkgo.It("rejects an update to an invalid backend", func() {
+		kvcache := wrapper.MakeKVCache("kvcache-cluster-update-backend").
+			Namespace(ns.Name).
+			Annotation("kvcache.orchestration.aibrix.ai/backend", "infinistore").
+			WithDefaultConfiguration().
+			Obj()
+		gomega.Expect(k8sClient.Create(ctx, kvcache)).To(gomega.Succeed())
+
+		kvcache.Annotations["kvcache.orchestration.aibrix.ai/backend"] = "unsupported_backend"
+		gomega.Expect(k8sClient.Update(ctx, kvcache)).To(gomega.MatchError(gomega.ContainSubstring("invalid backend")))
+	})
 })

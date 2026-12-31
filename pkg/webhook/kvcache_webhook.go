@@ -109,7 +109,22 @@ func (v *KVCacheCustomValidator) ValidateCreate(_ context.Context, obj runtime.O
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type KVCache.
 func (v *KVCacheCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	return nil, nil
+	oldKVCache, ok := oldObj.(*orchestrationv1alpha1.KVCache)
+	if !ok {
+		return nil, fmt.Errorf("expected a KVCache object but got %T", oldObj)
+	}
+	newKVCache, ok := newObj.(*orchestrationv1alpha1.KVCache)
+	if !ok {
+		return nil, fmt.Errorf("expected a KVCache object but got %T", newObj)
+	}
+
+	// Objects stored before this check may already hold an invalid backend.
+	// Only validate a changed backend, so those objects can still be updated,
+	// including removing their finalizers on deletion.
+	if oldKVCache.Annotations[constants.KVCacheLabelKeyBackend] == newKVCache.Annotations[constants.KVCacheLabelKeyBackend] {
+		return nil, nil
+	}
+	return nil, utils.ValidateKVCacheBackend(newKVCache)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type KVCache.
