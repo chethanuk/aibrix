@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	deploymentstatus "github.com/vllm-project/aibrix/apps/console/api/deployment/status"
 	"github.com/vllm-project/aibrix/apps/console/api/error_injection"
@@ -682,9 +683,14 @@ func (s *GORMStore) DeleteModelDeploymentTemplate(ctx context.Context, modelID, 
 }
 
 // isDuplicatedKeyError checks if the error is a duplicate key violation.
-// It handles both GORM's ErrDuplicatedKey and SQLite's "UNIQUE constraint failed" error.
+// It handles GORM's ErrDuplicatedKey, MySQL's error 1062 and SQLite's "UNIQUE constraint failed" error.
 func isDuplicatedKeyError(err error) bool {
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	// GORM keeps the MySQL driver's error unless TranslateError is set; 1062 is ER_DUP_ENTRY
+	var mysqlErr *mysqldriver.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
 		return true
 	}
 	// SQLite returns "UNIQUE constraint failed" as a string error
