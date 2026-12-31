@@ -1,5 +1,19 @@
-# Git Commit Hash
-GIT_COMMIT_HASH ?= $(shell git rev-parse HEAD)
+# Git commit hash. With uncommitted changes it gets "-dirty-<hash of the changes>", so an image built from them
+# never takes the tag of the clean commit. Worked out once per run, on a copy of the index so that the user's
+# index stays as it is. build-installer rewrites the excluded file itself.
+# Ignored files do not count.
+ifeq ($(origin GIT_COMMIT_HASH),undefined)
+NOT_IN_IMAGE := ':!config/manager/kustomization.yaml'
+export GIT_COMMIT_HASH := $(shell git rev-parse HEAD)$(shell \
+	git rev-parse -q --verify HEAD >/dev/null 2>&1 || exit 0; \
+	dir=$$(mktemp -d "$$(git rev-parse --absolute-git-dir)/aibrix-index.XXXXXX" 2>/dev/null || mktemp -d /tmp/aibrix-index.XXXXXX) && \
+	cp -p "$$(git rev-parse --git-path index)" "$$dir/index" && export GIT_INDEX_FILE="$$dir/index" && \
+	git add --intent-to-add . && \
+	changes=$$(git diff --no-ext-diff --no-textconv --full-index HEAD -- . $(NOT_IN_IMAGE)) && \
+	{ [ -z "$$changes" ] || { hash=$$(printf '%s' "$$changes" | git hash-object --stdin) && printf -- '-dirty-%.12s' "$$hash"; }; } || \
+	echo -dirty-unknown; \
+	rm -rf "$$dir")
+endif
 IMAGE_TAG ?= ${GIT_COMMIT_HASH}  # Use git commit hash as default image tag
 
 # Image URL to use all building/pushing image targets
