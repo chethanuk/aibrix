@@ -34,5 +34,8 @@ func AllModels() []any {
 
 // AutoMigrate runs migrations for all registered models.
 func AutoMigrate(db *gorm.DB) error {
+	if err := upgradeSQLiteTextKeys(db); err != nil {
+		return err
+	}
 	return db.AutoMigrate(registeredModels...)
 }
