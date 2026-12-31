@@ -627,7 +627,13 @@ func (s *GORMStore) CreateModelDeploymentTemplate(ctx context.Context, req *pb.C
 		return nil, status.Errorf(codes.Internal, "encode template spec: %v", err)
 	}
 	rec := models.ModelDeploymentTemplate{ID: uuid.NewString(), Name: req.GetName(), Version: version, Status: tplStatus, ModelID: req.GetModelId(), Spec: datatypes.JSON(specJSON)}
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := releaseDeletedTemplateKey(tx, rec.ModelID, rec.Name, rec.Version); err != nil {
+			return err
+		}
+		return tx.Create(&rec).Error
+	})
+	if err != nil {
 		if isDuplicatedKeyError(err) {
 			return nil, status.Errorf(codes.AlreadyExists, "template %q@%q already exists for model %q", req.GetName(), version, req.GetModelId())
 		}
@@ -668,7 +674,13 @@ func (s *GORMStore) UpdateModelDeploymentTemplate(ctx context.Context, req *pb.U
 		}
 		updates["spec"] = datatypes.JSON(specJSON)
 	}
-	if err := s.db.WithContext(ctx).Model(&models.ModelDeploymentTemplate{}).Where("id = ?", rec.ID).Updates(updates).Error; err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := releaseDeletedTemplateKey(tx, rec.ModelID, newName, newVersion); err != nil {
+			return err
+		}
+		return tx.Model(&models.ModelDeploymentTemplate{}).Where("id = ?", rec.ID).Updates(updates).Error
+	})
+	if err != nil {
 		if isDuplicatedKeyError(err) {
 			return nil, status.Errorf(codes.AlreadyExists, "template %q@%q already exists for model %q", newName, newVersion, rec.ModelID)
 		}
@@ -679,6 +691,28 @@ func (s *GORMStore) UpdateModelDeploymentTemplate(ctx context.Context, req *pb.U
 
 func (s *GORMStore) DeleteModelDeploymentTemplate(ctx context.Context, modelID, id string) error {
 	return s.db.WithContext(ctx).Model(&models.ModelDeploymentTemplate{}).Where("id = ? AND model_id = ? AND deleted = ?", id, modelID, false).Update("deleted", true).Error
+}
+
+// releaseDeletedTemplateKey renames the version of a soft-deleted template that
+// still holds (model_id, name, version) in uniq_model_tpl_name_ver.
+func releaseDeletedTemplateKey(tx *gorm.DB, modelID, name, version string) error {
+	var old models.ModelDeploymentTemplate
+	res := tx.Where("model_id = ? AND name = ? AND version = ? AND deleted = ?", modelID, name, version, true).Limit(1).Find(&old)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return res.Error
+	}
+	const versionSize = 64 // size of the version column
+	suffix := fmt.Sprintf("#deleted-%d", old.RowID)
+	kept := []rune(old.Version)
+	if limit := versionSize - len(suffix); len(kept) > limit {
+		kept = kept[:limit]
+	}
+	return tx.Model(&models.ModelDeploymentTemplate{}).Where("row_id = ? AND deleted = ?", old.RowID, true).
+		UpdateColumns(map[string]interface{}{
+			"version": string(kept) + suffix,
+			// Set explicitly: MySQL would otherwise overwrite the deletion time.
+			"updated_at": gorm.Expr("updated_at"),
+		}).Error
 }
 
 // isDuplicatedKeyError checks if the error is a duplicate key violation.
