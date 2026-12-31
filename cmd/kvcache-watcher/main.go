@@ -211,6 +211,9 @@ func (b InfiniStoreBackend) GetRedisKey() string {
 }
 
 func (b InfiniStoreBackend) ExtractIP(ctx context.Context, pod *corev1.Pod) (string, error) {
+	if pod.Status.PodIP == "" {
+		return "", errors.New("pod has no IP")
+	}
 	return pod.Status.PodIP, nil
 }
 
@@ -450,21 +453,29 @@ func syncPods(
 		return nil
 	}
 
-	nodeSlots := calculateSlotDistribution(validPods, consistentHashingTotalSlots, consistentHashingVirtualNodeCount)
-	currentNodes := make([]NodeInfo, 0)
+	// Resolve addresses first, so that slots only go to pods that are published.
+	reachablePods := make([]corev1.Pod, 0, len(validPods))
+	currentNodes := make([]NodeInfo, 0, len(validPods))
+	var lookupErrs []error
 	for _, pod := range validPods {
 		ip, err := kvb.ExtractIP(ctx, &pod)
 		if err != nil {
-			klog.ErrorS(err, "Failed to get RDMA IP for pod", "pod", pod.Name)
+			klog.ErrorS(err, "Failed to get IP for pod", "pod", pod.Name)
+			lookupErrs = append(lookupErrs, fmt.Errorf("failed to get IP for pod %s: %w", pod.Name, err))
 			continue
 		}
+		reachablePods = append(reachablePods, pod)
+		currentNodes = append(currentNodes, NodeInfo{Name: pod.Name, Addr: ip, Port: kvCacheServerRDMAPort})
+	}
+	lookupErr := errors.Join(lookupErrs...)
+	if len(reachablePods) == 0 {
+		metadataUpdateSkippedCounter.WithLabelValues(kvClusterId).Inc()
+		return lookupErr
+	}
 
-		currentNodes = append(currentNodes, NodeInfo{
-			Name:  pod.Name,
-			Addr:  ip,
-			Port:  kvCacheServerRDMAPort,
-			Slots: mergeSlots(nodeSlots[pod.Name]),
-		})
+	nodeSlots := calculateSlotDistribution(reachablePods, consistentHashingTotalSlots, consistentHashingVirtualNodeCount)
+	for i := range currentNodes {
+		currentNodes[i].Slots = mergeSlots(nodeSlots[currentNodes[i].Name])
 	}
 
 	redisKey := kvb.GetRedisKey()
@@ -482,7 +493,7 @@ func syncPods(
 	if !needUpdate {
 		klog.Infof("Node list unchanged, skipping update, current version: %d", existingClusterNodes.Version)
 		metadataVersionGauge.WithLabelValues(kvClusterId).Set(float64(existingClusterNodes.Version))
-		return nil
+		return lookupErr
 	}
 
 	newVersion := int64(1)
@@ -511,7 +522,7 @@ func syncPods(
 
 	metadataVersionGauge.WithLabelValues(kvClusterId).Set(float64(newVersion))
 	klog.InfoS("Successfully updated cluster nodes", "version", newVersion, "nodeCount", len(currentNodes))
-	return nil
+	return lookupErr
 }
 
 func calculateSlotDistribution(pods []corev1.Pod, totalSlots int, virtualNodeCount int) map[string][]int {
