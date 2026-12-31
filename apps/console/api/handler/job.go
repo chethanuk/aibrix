@@ -982,7 +982,7 @@ func buildJobEvents(job *pb.Job) []*pb.JobEvent {
 	}
 	add("queued", "Queued", "queued", "planner", job.QueuedAt, "Console accepted the job.")
 	add("resource_preparing", "Provisioning", "resource_preparing", "planner", job.ResourcePreparingAt, "Resource provisioning started.")
-	add("submitting", "Submitting", "submitting", "planner", job.SubmittingAt, "Provisioning reached ready and the batch was submitted to MDS.")
+	add("submitting", "Submitting", "submitting", "planner", job.SubmittingAt, "Provisioning reached ready and submission to MDS started.")
 	if job.BatchId != "" {
 		add("batch_created", "MDS batch created", "scheduling", "mds", job.CreatedAt, "Metadata Service created the OpenAI batch.")
 	}
